@@ -143,9 +143,11 @@ fn is_claude_model(model_id: &str) -> bool {
     id_lower.starts_with("claude") || id_lower == "auto"
 }
 
-/// 判断是否应在默认模型列表中展示（Claude + GPT 5.6）
+/// 判断是否应在默认模型列表中展示（Claude + GPT 5.6 + Kimi K3）
 fn is_default_exposed_model(model_id: &str) -> bool {
-    is_claude_model(model_id) || super::converter::is_gpt_upstream_model(model_id)
+    is_claude_model(model_id)
+        || super::converter::is_gpt_upstream_model(model_id)
+        || super::converter::is_kimi_k3_model(model_id)
 }
 
 /// 过滤并转换远程模型列表
@@ -164,6 +166,8 @@ fn filter_and_convert(
                 .unwrap_or(64000) as i32;
             let owned_by = if super::converter::is_gpt_model_id(&m.model_id) {
                 "openai"
+            } else if super::converter::is_kimi_k3_model(&m.model_id) {
+                "moonshot"
             } else {
                 "anthropic"
             };
@@ -178,6 +182,38 @@ fn filter_and_convert(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    #[test]
+    fn test_models_include_kimi_k3_by_default() {
+        let remote = serde_json::from_value::<
+            Vec<crate::kiro::model::available_models::RemoteModelInfo>,
+        >(json!([
+            {"modelId": "claude-opus-4.8"},
+            {"modelId": "gpt-5.6-luna"},
+            {
+                "modelId": "kimi-k3",
+                "modelName": "Kimi K3",
+                "tokenLimits": {"maxOutputTokens": 32768}
+            },
+            {"modelId": "other-model"}
+        ]))
+        .unwrap();
+
+        let models = filter_and_convert(&remote, false);
+        let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["claude-opus-4-8", "gpt-5.6-luna", "kimi-k3"]);
+        assert_eq!(models[0].owned_by, "anthropic");
+        assert_eq!(models[1].owned_by, "openai");
+        assert_eq!(models[2].owned_by, "moonshot");
+        assert_eq!(models[2].display_name, "Kimi K3");
+        assert_eq!(models[2].max_tokens, 32768);
+        assert_eq!(filter_and_convert(&remote, true).len(), 4);
+    }
 }
 
 /// 硬编码兜底模型列表（远程不可用时返回）

@@ -98,6 +98,11 @@ fn is_claude_id(model: &str) -> bool {
     model.to_ascii_lowercase().starts_with("claude-")
 }
 
+/// 判断是否为 Kimi K3 模型 ID
+pub fn is_kimi_k3_model(model: &str) -> bool {
+    model.eq_ignore_ascii_case("kimi-k3")
+}
+
 /// 判断是否为 GPT 系列模型 ID（含别名）
 pub fn is_gpt_model_id(model: &str) -> bool {
     model.to_ascii_lowercase().starts_with("gpt-")
@@ -195,9 +200,13 @@ pub fn claude_legacy_to_upstream_id(model: &str) -> String {
 /// 模型映射：
 /// - Claude：仅做新旧版本号格式兼容，不写死具体模型名
 /// - GPT 5.6：`gpt-5.6` 默认 luna；`gpt-5.6-luna/sol/terra` 等变体原样传递
+/// - Kimi K3：使用上游 ID `kimi-k3`
 pub fn map_model(model: &str) -> Option<String> {
     if is_claude_id(model) {
         return Some(claude_legacy_to_upstream_id(model));
+    }
+    if is_kimi_k3_model(model) {
+        return Some("kimi-k3".to_string());
     }
     map_gpt_model(model)
 }
@@ -1346,6 +1355,37 @@ mod tests {
         assert!(map_model("gpt-4").is_none());
         assert!(map_model("gpt-4o").is_none());
         assert!(map_model("o1-preview").is_none());
+    }
+
+    #[test]
+    fn test_convert_request_kimi_k3() {
+        for model in ["kimi-k3", "KIMI-K3"] {
+            let req: MessagesRequest = serde_json::from_value(serde_json::json!({
+                "model": model,
+                "max_tokens": 1024,
+                "messages": [
+                    {"role": "user", "content": "Hello"},
+                    {"role": "assistant", "content": "Hi"},
+                    {"role": "user", "content": "Continue"}
+                ]
+            }))
+            .unwrap();
+            let result = convert_request(&req).expect("Kimi K3 should be supported");
+            let state = serde_json::to_value(&result.conversation_state).unwrap();
+            assert_eq!(
+                state["currentMessage"]["userInputMessage"]["modelId"],
+                "kimi-k3"
+            );
+            assert_eq!(state["history"][0]["userInputMessage"]["modelId"], "kimi-k3");
+            assert!(result.additional_model_request_fields.is_none());
+        }
+        assert!(map_model("kimi-k3-unknown").is_none());
+    }
+
+    #[test]
+    fn test_lookup_max_input_tokens_kimi_k3() {
+        let models = vec![remote_model("kimi-k3", Some(256_000))];
+        assert_eq!(resolve_max_input_tokens("KIMI-K3", Some(&models)), 256_000);
     }
 
     #[test]

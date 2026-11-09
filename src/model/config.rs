@@ -81,9 +81,17 @@ pub struct Config {
     #[serde(default)]
     pub include_open_source_models: bool,
 
+    /// 启动时从当前用户的 Kiro IDE 登录缓存自动导入凭据
+    #[serde(default = "default_auto_import_local_ide")]
+    pub auto_import_local_ide: bool,
+
     /// 配置文件路径（运行时元数据，不写入 JSON）
     #[serde(skip)]
     config_path: Option<PathBuf>,
+}
+
+fn default_auto_import_local_ide() -> bool {
+    true
 }
 
 fn default_host() -> String {
@@ -117,6 +125,7 @@ impl Default for Config {
             debug_log_dir: None,
             default_endpoint: default_endpoint(),
             include_open_source_models: false,
+            auto_import_local_ide: default_auto_import_local_ide(),
             config_path: None,
         }
     }
@@ -161,5 +170,21 @@ impl Config {
         fs::write(path, content)
             .with_context(|| format!("写入配置文件失败: {}", path.display()))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_ide_import_defaults_on_and_can_be_disabled() {
+        assert!(Config::default().auto_import_local_ide);
+        let legacy: Config = serde_json::from_str(r#"{"apiKey":"test"}"#).unwrap();
+        assert!(legacy.auto_import_local_ide);
+        let disabled: Config = serde_json::from_str(r#"{"autoImportLocalIde":false}"#).unwrap();
+        assert!(!disabled.auto_import_local_ide);
+        let json = serde_json::to_value(&disabled).unwrap();
+        assert_eq!(json["autoImportLocalIde"], false);
     }
 }

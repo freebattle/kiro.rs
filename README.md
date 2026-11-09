@@ -2,7 +2,7 @@
 
 一个用 Rust 编写的 **Anthropic Messages API** / **OpenAI Responses API** 兼容代理服务，将客户端请求转换为 Kiro Runtime API。
 
-支持 Claude Code、Codex 等客户端，覆盖 Claude（Sonnet / Opus / Haiku）与 GPT-5.6-luna 上游模型。
+支持 Claude Code、Codex 等客户端，覆盖 Claude（Sonnet / Opus / Haiku）、GPT-5.6-luna 与 Kimi K3 上游模型。
 
 
 ## 免责声明
@@ -107,7 +107,13 @@ cargo build --release
 > 公网 / Docker 监听请设 `"host": "0.0.0.0"`。  
 > 需要 Web 管理面板时请配置 `adminApiKey`。
 
-创建 `credentials.json`（从 Kiro IDE 等获取；也可在 Admin 面板导入）：
+默认开启本机 Kiro IDE 登录态自动导入：启动时读取当前用户的 `~/.aws/sso/cache/kiro-auth-token.json`；IdC 登录还会根据 `clientIdHash` 读取同目录的客户端缓存。Windows 使用 `%USERPROFILE%\.aws\sso\cache`。
+
+已有登录态时，可省略手动创建 `credentials.json`。程序会将凭据保存到所配置的凭据文件，管理面板中的对应卡片显示“本机”标记。导入时检查缓存结构，Token 在首次使用或查询余额时按需验证和刷新；没有缓存或缓存无法解析时不会阻止服务启动。相同缓存不会重复添加，服务刷新 Token 后重启也不会覆盖其刷新结果、优先级或禁用状态。IDE 切换登录后，可重启服务导入新的登录态。
+
+自动导入只读取服务运行机器的缓存；远端部署无法直接读取浏览器所在电脑的登录态，Docker 需将缓存目录只读挂载到容器运行用户的对应目录。程序不会修改 IDE 缓存。可在 `config.json` 设置 `"autoImportLocalIde": false` 关闭自动导入；已导入的凭据仍然保留。
+
+也可手动创建 `credentials.json`（从 Kiro IDE 等获取；或在 Admin 面板导入）：
 
 Social：
 
@@ -302,6 +308,7 @@ server {
 | `debugLogDir` | string | - | 调试日志目录；不设则关闭 |
 | `defaultEndpoint` | string | `ide` | 默认 Kiro 端点：`ide` 或 `cli` |
 | `includeOpenSourceModels` | boolean | `false` | `/v1/models` 是否包含开源模型 |
+| `autoImportLocalIde` | boolean | `true` | 启动时自动读取运行机器上当前用户的 Kiro IDE 登录缓存并保存为凭据 |
 
 完整配置示例：
 
@@ -557,6 +564,7 @@ Anthropic Messages 与 Responses 都同时认 `output_config.effort` 和 `reason
 
 `/v1/models` 优先调用 Kiro `ListAvailableModels`（缓存约 30 分钟），失败回退内置列表。  
 Claude 客户端 ID 会做新旧格式兼容（`claude-opus-4-8` ↔ `claude-opus-4.8`），**不写死具体版本号列表**。
+上游返回 `kimi-k3` 时默认展示，无需开启 `includeOpenSourceModels`；上下文与输出上限优先采用上游模型元数据。
 
 | 客户端模型 | 上游 modelId | 说明 |
 |------------|--------------|------|
@@ -565,7 +573,8 @@ Claude 客户端 ID 会做新旧格式兼容（`claude-opus-4-8` ↔ `claude-opu
 | `claude-opus-5` / `claude-sonnet-5` | 同名上游 ID | 1M 上下文，带 effort |
 | `gpt-5.6` / `gpt-5-6` | `gpt-5.6-luna` | GPT 默认别名 |
 | `gpt-5.6-luna` / `gpt-5.6-sol` / `gpt-5.6-terra` | 同名上游 ID | GPT 5.6 变体 |
-| 其他非 Claude/GPT | 不支持 | 返回模型错误 |
+| `kimi-k3` | `kimi-k3` | Kimi K3，模型 ID 不区分大小写 |
+| 其他非 Claude/GPT/Kimi K3 | 不支持 | 返回模型错误 |
 
 上下文窗口：Opus/Sonnet 5 与 4.6+ 按 1M 估算，GPT 5.6 约 272K，其余约 200K。
 

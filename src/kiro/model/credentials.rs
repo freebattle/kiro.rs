@@ -17,6 +17,14 @@ pub struct KiroCredentials {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
 
+    /// 从运行机器上的 Kiro IDE 登录缓存导入
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_ide: bool,
+
+    /// IDE 原始 refreshToken 指纹，避免服务刷新令牌后重复导入
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_ide_refresh_token_hash: Option<String>,
+
     /// 访问令牌
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access_token: Option<String>,
@@ -433,6 +441,8 @@ mod tests {
     fn test_to_json() {
         let creds = KiroCredentials {
             id: None,
+            local_ide: false,
+            local_ide_refresh_token_hash: None,
             access_token: Some("token".to_string()),
             refresh_token: None,
             profile_arn: None,
@@ -558,6 +568,8 @@ mod tests {
     fn test_region_field_serialization() {
         let creds = KiroCredentials {
             id: None,
+            local_ide: false,
+            local_ide_refresh_token_hash: None,
             access_token: None,
             refresh_token: Some("test".to_string()),
             profile_arn: None,
@@ -596,6 +608,8 @@ mod tests {
     fn test_region_field_none_not_serialized() {
         let creds = KiroCredentials {
             id: None,
+            local_ide: false,
+            local_ide_refresh_token_hash: None,
             access_token: None,
             refresh_token: Some("test".to_string()),
             profile_arn: None,
@@ -717,6 +731,8 @@ mod tests {
         // 测试序列化和反序列化的往返一致性
         let original = KiroCredentials {
             id: Some(42),
+            local_ide: false,
+            local_ide_refresh_token_hash: None,
             access_token: Some("token".to_string()),
             refresh_token: Some("refresh".to_string()),
             profile_arn: None,

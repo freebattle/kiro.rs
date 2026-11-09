@@ -151,8 +151,15 @@ export const CredentialCard = memo(function CredentialCard({
                 aria-label={`选择凭据 #${credential.id}`}
               />
               <div className="min-w-0">
-                <div className="text-sm font-medium truncate" title={credential.email || undefined}>
-                  {credential.email || `凭据 #${credential.id}`}
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-sm font-medium truncate" title={credential.email || undefined}>
+                    {credential.email || `凭据 #${credential.id}`}
+                  </span>
+                  {credential.localIde && (
+                    <Badge variant="secondary" className="shrink-0 h-5 px-1.5" title="从服务运行机器上的 Kiro IDE 登录态导入">
+                      本机
+                    </Badge>
+                  )}
                 </div>
                 <div className="text-xs text-muted-foreground truncate">
                   #{credential.id} · {authLabel(credential)}

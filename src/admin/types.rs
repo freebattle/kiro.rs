@@ -24,6 +24,8 @@ pub struct CredentialsStatusResponse {
 pub struct CredentialStatusItem {
     /// 凭据唯一 ID
     pub id: u64,
+    /// 是否来自运行机器上的 Kiro IDE
+    pub local_ide: bool,
     /// 优先级（数字越小优先级越高）
     pub priority: u32,
     /// 是否被禁用

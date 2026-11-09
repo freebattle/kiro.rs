@@ -836,6 +836,8 @@ struct StatsEntry {
 pub struct CredentialEntrySnapshot {
     /// 凭据唯一 ID
     pub id: u64,
+    /// 是否来自本机 Kiro IDE
+    pub local_ide: bool,
     /// 优先级
     pub priority: u32,
     /// 是否被禁用
@@ -1459,7 +1461,7 @@ impl MultiTokenManager {
     /// - `Ok(true)` - 成功写入文件
     /// - `Ok(false)` - 跳过写入（非多凭据格式或无路径配置）
     /// - `Err(_)` - 写入失败
-    fn persist_credentials(&self) -> anyhow::Result<bool> {
+    pub(crate) fn persist_credentials(&self) -> anyhow::Result<bool> {
         use anyhow::Context;
 
         // 仅多凭据格式才回写
@@ -2044,6 +2046,7 @@ impl MultiTokenManager {
                 .iter()
                 .map(|e| CredentialEntrySnapshot {
                     id: e.id,
+                    local_ide: e.credentials.local_ide,
                     priority: e.credentials.priority,
                     disabled: e.disabled,
                     failure_count: e.failure_count,

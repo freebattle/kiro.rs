@@ -59,10 +59,28 @@ async fn main() {
     });
 
     // 判断是否为多凭据格式（用于刷新后回写）
-    let is_multiple_format = credentials_config.is_multiple();
+    let mut is_multiple_format = credentials_config.is_multiple();
 
     // 转换为按优先级排序的凭据列表
     let mut credentials_list = credentials_config.into_sorted_credentials();
+
+    let mut local_ide_imported = false;
+    if config.auto_import_local_ide {
+        if let Some(cache_dir) = kiro::local_ide::cache_dir() {
+            match kiro::local_ide::load(&cache_dir) {
+                Ok(Some(credential)) => {
+                    local_ide_imported = kiro::local_ide::merge(&mut credentials_list, credential);
+                    if local_ide_imported {
+                        // 自动导入后统一使用数组格式，确保新增凭据和后续刷新可以落盘。
+                        is_multiple_format = true;
+                        tracing::info!("已导入本机 Kiro IDE 登录态，Token 将按需验证和刷新");
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!("自动导入本机 Kiro IDE 登录态失败: {:#}", error),
+            }
+        }
+    }
 
     // 检查 KIRO_API_KEY 环境变量，自动创建 API Key 凭据
     if let Ok(kiro_api_key) = std::env::var("KIRO_API_KEY") {
@@ -148,6 +166,12 @@ async fn main() {
         tracing::error!("创建 Token 管理器失败: {}", e);
         std::process::exit(1);
     });
+    if local_ide_imported {
+        if let Err(error) = token_manager.persist_credentials() {
+            tracing::error!("保存本机 Kiro IDE 凭据失败: {}", error);
+            std::process::exit(1);
+        }
+    }
     let token_manager = Arc::new(token_manager);
     let kiro_provider = KiroProvider::with_proxy(
         token_manager.clone(),

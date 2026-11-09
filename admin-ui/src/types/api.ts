@@ -9,6 +9,7 @@ export interface CredentialsStatusResponse {
 // 单个凭据状态
 export interface CredentialStatusItem {
   id: number
+  localIde: boolean
   priority: number
   disabled: boolean
   failureCount: number

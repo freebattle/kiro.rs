@@ -69,6 +69,7 @@ impl AdminService {
             .into_iter()
             .map(|entry| CredentialStatusItem {
                 id: entry.id,
+                local_ide: entry.local_ide,
                 priority: entry.priority,
                 disabled: entry.disabled,
                 failure_count: entry.failure_count,
@@ -230,6 +231,8 @@ impl AdminService {
         let email = req.email.clone();
         let new_cred = KiroCredentials {
             id: None,
+            local_ide: false,
+            local_ide_refresh_token_hash: None,
             access_token: None,
             refresh_token: req.refresh_token,
             profile_arn: None,
