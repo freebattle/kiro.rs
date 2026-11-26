@@ -135,6 +135,12 @@ export interface StartSocialLoginRequest {
   email?: string
   proxyUrl?: string
   authEndpoint?: string
+  /** 企业 SSO 直连：跳过 Kiro 网页，portalUrl 直接返回 IdP 授权链接 */
+  directExternalIdp?: boolean
+  /** 直连时的 IdP 配置；留空则沿用目标凭据或已有企业 SSO 凭据 */
+  issuerUrl?: string
+  clientId?: string
+  scopes?: string
 }
 
 export interface CompleteSocialLoginRequest {

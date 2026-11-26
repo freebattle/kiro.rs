@@ -20,9 +20,13 @@ fn kiro_ide_label(machine_id: &str) -> String {
     format!("KiroIDE-{}-{}", KIRO_VERSION, machine_id)
 }
 
-/// Runtime / Control Plane 抓包带 `-KAS/{version}`；getUsageLimits 等 management runtime 不带。
+/// Runtime / Control Plane 抓包带 `-KAS/{version} acp-client/kiro-ide`（1.5.49 起有 acp-client 段）；
+/// getUsageLimits 等 management runtime 都不带。
 fn kiro_ide_kas_label(machine_id: &str) -> String {
-    format!("KiroIDE-{}-{}-KAS/{}", KIRO_VERSION, machine_id, KAS_VERSION)
+    format!(
+        "KiroIDE-{}-{}-KAS/{} acp-client/kiro-ide",
+        KIRO_VERSION, machine_id, KAS_VERSION
+    )
 }
 
 fn build_x_amz_user_agent(sdk_version: &str, label: &str) -> String {
@@ -128,7 +132,7 @@ mod tests {
         assert_eq!(
             ua,
             format!(
-                "aws-sdk-js/1.0.0 ua/2.1 os/{} lang/js md/nodejs#{} api/kiroruntime#1.0.0 m/N KiroIDE-{}-machine123-KAS/{}",
+                "aws-sdk-js/1.0.0 ua/2.1 os/{} lang/js md/nodejs#{} api/kiroruntime#1.0.0 m/N KiroIDE-{}-machine123-KAS/{} acp-client/kiro-ide",
                 SYSTEM_VERSION, NODE_VERSION, KIRO_VERSION, KAS_VERSION
             )
         );
@@ -140,7 +144,7 @@ mod tests {
         assert_eq!(
             ua,
             format!(
-                "aws-sdk-js/1.0.0 KiroIDE-{}-machine123-KAS/{}",
+                "aws-sdk-js/1.0.0 KiroIDE-{}-machine123-KAS/{} acp-client/kiro-ide",
                 KIRO_VERSION, KAS_VERSION
             )
         );
@@ -154,6 +158,7 @@ mod tests {
             format!("aws-sdk-js/1.0.0 KiroIDE-{}-machine123", KIRO_VERSION)
         );
         assert!(!ua.contains("KAS/"));
+        assert!(!ua.contains("acp-client"));
     }
 
     #[test]

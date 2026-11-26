@@ -87,6 +87,9 @@ async function getClipboardWritePermission(): Promise<PermissionState | 'unsuppo
 
 export function SocialLoginDialog({ open, onOpenChange, onSuccess }: SocialLoginDialogProps) {
   const [step, setStep] = useState<Step>('form')
+  const [direct, setDirect] = useState(false)
+  const [issuerUrl, setIssuerUrl] = useState('')
+  const [clientId, setClientId] = useState('')
   const [email, setEmail] = useState('')
   const [incognito, setIncognito] = useState(false)
   const [copyState, setCopyState] = useState<CopyState>('idle')
@@ -177,8 +180,15 @@ export function SocialLoginDialog({ open, onOpenChange, onSuccess }: SocialLogin
     try {
       const resp = await startSocialLogin({
         email: email.trim() || undefined,
+        ...(direct && {
+          directExternalIdp: true,
+          issuerUrl: issuerUrl.trim() || undefined,
+          clientId: clientId.trim() || undefined,
+        }),
       })
       setSession(resp)
+      // 直连跳过 Kiro 网页，返回的就是 IdP 授权链接，直接进入“粘贴最终回调”阶段
+      if (direct) setNextUrl(resp.portalUrl)
       setStep('waiting')
       if (incognito) {
         // 无痕：优先写入剪贴板；被浏览器策略拒绝时会选中下方链接。
@@ -288,13 +298,34 @@ export function SocialLoginDialog({ open, onOpenChange, onSuccess }: SocialLogin
           <DialogTitle>Kiro Hosted 登录（Google / GitHub / 企业 SSO）</DialogTitle>
           <DialogDescription>
             通过 Kiro 网页端完成账号登录；企业账号会进入 Entra ID / Azure AD 二段授权。
+            企业 SSO 也可以直连 IdP，只需粘贴一次回调链接。
           </DialogDescription>
         </DialogHeader>
 
         {step === 'form' && (
           <div className="space-y-4 py-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                className={`rounded-lg border p-2.5 text-left ${!direct ? 'border-primary bg-accent/50' : ''}`}
+                onClick={() => setDirect(false)}
+              >
+                <div className="text-sm font-medium">Kiro 网页登录</div>
+                <div className="text-xs text-muted-foreground">Google / GitHub / 企业 SSO</div>
+              </button>
+              <button
+                type="button"
+                className={`rounded-lg border p-2.5 text-left ${direct ? 'border-primary bg-accent/50' : ''}`}
+                onClick={() => setDirect(true)}
+              >
+                <div className="text-sm font-medium">企业 SSO 直连</div>
+                <div className="text-xs text-muted-foreground">跳过 Kiro 网页，直接到 IdP</div>
+              </button>
+            </div>
             <div className="space-y-1.5">
-              <label htmlFor="social-email" className="text-sm font-medium">邮箱（可选）</label>
+              <label htmlFor="social-email" className="text-sm font-medium">
+                {direct ? '公司邮箱（会带入 IdP 登录页）' : '邮箱（可选）'}
+              </label>
               <Input
                 id="social-email"
                 placeholder="user@example.com"
@@ -302,6 +333,28 @@ export function SocialLoginDialog({ open, onOpenChange, onSuccess }: SocialLogin
                 onChange={(e) => setEmail(e.target.value)}
               />
             </div>
+            {direct && (
+              <div className="space-y-1.5">
+                <label htmlFor="social-issuer" className="text-sm font-medium">
+                  Issuer URL / Client ID（可选）
+                </label>
+                <Input
+                  id="social-issuer"
+                  placeholder="https://login.microsoftonline.com/<tenant>/v2.0"
+                  value={issuerUrl}
+                  onChange={(e) => setIssuerUrl(e.target.value)}
+                />
+                <Input
+                  aria-label="Client ID"
+                  placeholder="Client ID"
+                  value={clientId}
+                  onChange={(e) => setClientId(e.target.value)}
+                />
+                <p className="text-xs text-muted-foreground">
+                  留空则沿用已有企业 SSO 凭据的配置；没有企业 SSO 凭据时需填写，或先用 Kiro 网页登录一次。
+                </p>
+              </div>
+            )}
             <label className="flex items-start gap-2 rounded-lg border bg-muted/40 p-3 cursor-pointer">
               <input
                 type="checkbox"
@@ -324,7 +377,7 @@ export function SocialLoginDialog({ open, onOpenChange, onSuccess }: SocialLogin
           <div className="space-y-4 py-2">
             {nextUrl ? (
               <div className="rounded-lg border bg-muted/50 p-4 space-y-3">
-                <p className="text-sm font-medium">二段登录链接</p>
+                <p className="text-sm font-medium">{direct ? '企业 SSO 登录链接' : '二段登录链接'}</p>
                 <textarea
                   ref={loginLinkRef}
                   readOnly
@@ -335,7 +388,7 @@ export function SocialLoginDialog({ open, onOpenChange, onSuccess }: SocialLogin
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="sm" onClick={() => handleOpenLink(nextUrl)}>
                     <ExternalLink className="h-3.5 w-3.5" />
-                    打开二段链接
+                    {direct ? '打开登录链接' : '打开二段链接'}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => handleCopyLink(nextUrl)}>
                     {copyState === 'copied' ? (
@@ -413,7 +466,7 @@ export function SocialLoginDialog({ open, onOpenChange, onSuccess }: SocialLogin
             <div className="space-y-2">
               <p className={isRemote ? 'text-sm text-amber-600 dark:text-amber-400' : 'text-sm text-muted-foreground'}>
                 {nextUrl
-                  ? '打开二段链接完成授权后，把最终回调 URL 粘贴到下方：'
+                  ? `打开${direct ? '登录' : '二段'}链接完成授权后，浏览器会停在 localhost 页面（远程部署时打不开属正常），把地址栏完整 URL 粘贴到下方：`
                   : isRemote
                     ? '完成登录后，浏览器可能会跳转到 localhost 页面，请从地址栏复制完整 URL 粘贴到下方。企业 SSO 的第一段中间链接也可以直接粘贴：'
                     : '如果浏览器停在 localhost 页面，也可以把完整 URL 粘贴到下方。企业 SSO 的第一段中间链接可直接粘贴：'}

@@ -13,6 +13,7 @@ use crate::kiro::model::requests::conversation::{
     HistoryUserMessage, KiroImage, Message, ReasoningContent, UserInputMessage,
     UserInputMessageContext, UserMessage,
 };
+use crate::kiro::model::requests::kiro::IDE_AGENT_MODE;
 use crate::kiro::model::requests::tool::{
     InputSchema, Tool, ToolResult, ToolSpecification, ToolUseEntry,
 };
@@ -505,10 +506,10 @@ pub fn convert_request(req: &MessagesRequest) -> Result<ConversionResult, Conver
         .with_current_message(current_message)
         .with_history(history);
 
-    // 14. 根级字段：与官方 Kiro 1.2.4 GPT / Claude 抓包对齐
-    // - agentMode: vibe
+    // 14. 根级字段：与官方 Kiro 1.5.49 抓包对齐
+    // - agentMode: default-v2（conversationState.agentTaskType 仍为 vibe）
     // - additionalModelRequestFields.reasoning.effort: GPT 必需
-    let agent_mode = Some("vibe".to_string());
+    let agent_mode = Some(IDE_AGENT_MODE.to_string());
     let additional_model_request_fields = build_additional_model_request_fields(req, &model_id);
 
     if !tool_name_map.is_empty() {
@@ -2409,7 +2410,7 @@ mod tests {
         };
 
         let result = convert_request(&req).expect("convert");
-        assert_eq!(result.agent_mode.as_deref(), Some("vibe"));
+        assert_eq!(result.agent_mode.as_deref(), Some("default-v2"));
         let fields = result
             .additional_model_request_fields
             .expect("GPT must send additionalModelRequestFields");
@@ -2578,7 +2579,7 @@ mod tests {
         };
 
         let result = convert_request(&req).expect("convert");
-        assert_eq!(result.agent_mode.as_deref(), Some("vibe"));
+        assert_eq!(result.agent_mode.as_deref(), Some("default-v2"));
         let fields = result
             .additional_model_request_fields
             .expect("Claude must send additionalModelRequestFields");

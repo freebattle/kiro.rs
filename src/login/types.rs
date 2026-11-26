@@ -59,12 +59,23 @@ pub struct StartSocialLoginRequest {
     pub proxy_url: Option<String>,
     #[serde(default)]
     pub auth_endpoint: Option<String>,
+    /// 企业 SSO 直连：跳过 Kiro 网页（第一段），直接生成 IdP 授权链接
+    #[serde(default)]
+    pub direct_external_idp: bool,
+    /// 直连时的 IdP issuer；留空则沿用目标凭据或已有企业 SSO 凭据的配置
+    #[serde(default)]
+    pub issuer_url: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub scopes: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartSocialLoginResponse {
     pub session_id: String,
+    /// Kiro 网页登录链接；直连模式下为 IdP 授权链接
     pub portal_url: String,
     pub expires_at: String,
 }

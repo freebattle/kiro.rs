@@ -390,6 +390,19 @@ impl KiroCredentials {
             .unwrap_or(false)
             || self.token_endpoint.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
     }
+
+    /// 官方客户端按登录方式发送的 `TokenType` 头（1.5.49 抓包）：API Key → `API_KEY`，
+    /// 企业 SSO → `EXTERNAL_IDP`。social / IdC 返回 None，由调用方决定
+    /// （runtime 发 `SSO_OIDC`，management 不发）。
+    pub fn explicit_token_type(&self) -> Option<&'static str> {
+        if self.is_api_key_credential() {
+            Some("API_KEY")
+        } else if self.is_external_idp_credential() {
+            Some("EXTERNAL_IDP")
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]

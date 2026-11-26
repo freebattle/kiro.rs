@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 
 use super::conversation::ConversationState;
 
+/// IDE 端点根字段 `agentMode`，同时作为 `x-amzn-kiro-mode-identifier` 头的值（官方 1.5.49）
+pub const IDE_AGENT_MODE: &str = "default-v2";
+
 /// Kiro API 请求
 ///
 /// 用于构建发送给 Kiro API 的请求

@@ -34,7 +34,7 @@ interface ReloginDialogProps {
   onSuccess: () => void
 }
 
-type Method = 'social' | 'idc'
+type Method = 'social' | 'idc' | 'direct'
 type Step = 'select' | 'waiting' | 'done'
 
 const POLL_INTERVAL_MS = 2000
@@ -93,8 +93,10 @@ export function ReloginDialog({
 }: ReloginDialogProps) {
   const credentialId = credential?.id ?? 0
   const authMethod = credential?.authMethod ?? null
-  const initialMethod: Method =
-    authMethod === 'idc' || authMethod === 'builder-id' || authMethod === 'iam'
+  const isExternalIdp = authMethod === 'external_idp'
+  const initialMethod: Method = isExternalIdp
+    ? 'direct'
+    : authMethod === 'idc' || authMethod === 'builder-id' || authMethod === 'iam'
       ? 'idc'
       : 'social'
   // 沿用凭据原有的 Start URL / 区域：企业 IdC 凭据重新登录必须走同一个 IAM Identity Center
@@ -113,6 +115,8 @@ export function ReloginDialog({
   const [region, setRegion] = useState(initialRegion)
   const [startUrl, setStartUrl] = useState(initialStartUrl)
   const [editIdc, setEditIdc] = useState(false)
+  const [issuerUrl, setIssuerUrl] = useState('')
+  const [clientId, setClientId] = useState('')
   const [incognito, setIncognito] = useState(true)
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isRemote = isRemoteAccess()
@@ -135,9 +139,14 @@ export function ReloginDialog({
       setStartUrl(initialStartUrl)
       setRegion(initialRegion)
       setEditIdc(false)
+      setIssuerUrl('')
+      setClientId('')
     }
     return () => clearPollTimer()
-  }, [open, initialMethod, initialStartUrl, initialRegion])
+    // 只在打开（或换凭据）时重置：重新登录成功后凭据刷新会改变 authMethod 等派生值，
+    // 不能因此把“已完成”页重置回选择页
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, credentialId])
 
   const copyText = async (text: string, label: string) => {
     try {
@@ -212,13 +221,24 @@ export function ReloginDialog({
   const handleStartSocial = async () => {
     setIsStarting(true)
     try {
-      const resp = await startSocialRelogin(credentialId, {})
+      // 直连时邮箱由后端取凭据自身的 email 作为 login_hint
+      const resp = await startSocialRelogin(
+        credentialId,
+        method === 'direct'
+          ? {
+              directExternalIdp: true,
+              issuerUrl: issuerUrl.trim() || undefined,
+              clientId: clientId.trim() || undefined,
+            }
+          : {}
+      )
       setSocialSession(resp)
+      if (method === 'direct') setNextUrl(resp.portalUrl)
       setStep('waiting')
       window.open(resp.portalUrl, '_blank')
       scheduleSocialPoll(resp.sessionId)
     } catch (e) {
-      toast.error('发起 Social 重新登录失败：' + extractErrorMessage(e))
+      toast.error('发起重新登录失败：' + extractErrorMessage(e))
     } finally {
       setIsStarting(false)
     }
@@ -318,7 +338,64 @@ export function ReloginDialog({
               </div>
             )}
 
-            {method === 'idc' && !editIdc ? (
+            <div className="grid gap-2">
+              <button
+                type="button"
+                className={`rounded-lg border p-3 text-left ${method === 'direct' ? 'border-primary bg-accent/50' : ''}`}
+                onClick={() => setMethod('direct')}
+              >
+                <div className="font-medium">企业 SSO 直连</div>
+                <div className="text-sm text-muted-foreground">
+                  直接打开 Entra ID / Azure AD 登录页，自动带入邮箱，只需粘贴一次回调
+                </div>
+              </button>
+              <button
+                type="button"
+                className={`rounded-lg border p-3 text-left ${method === 'idc' ? 'border-primary bg-accent/50' : ''}`}
+                onClick={() => setMethod('idc')}
+              >
+                <div className="font-medium">IdC 设备授权</div>
+                <div className="text-sm text-muted-foreground">企业 IAM Identity Center / Builder ID</div>
+              </button>
+              <button
+                type="button"
+                className={`rounded-lg border p-3 text-left ${method === 'social' ? 'border-primary bg-accent/50' : ''}`}
+                onClick={() => setMethod('social')}
+              >
+                <div className="font-medium">Kiro 网页登录</div>
+                <div className="text-sm text-muted-foreground">Portal PKCE 登录（Google / GitHub / 企业 SSO）</div>
+              </button>
+            </div>
+
+            {method === 'direct' && (
+              <div className="space-y-2">
+                {!isExternalIdp && (
+                  <p className="text-xs text-muted-foreground">
+                    该凭据当前不是企业 SSO 凭据，登录成功后会转成企业 SSO，原 profileArn 会重新解析。
+                  </p>
+                )}
+                <label className="text-sm font-medium" htmlFor="relogin-issuer">
+                  Issuer URL / Client ID（可选）
+                </label>
+                <Input
+                  id="relogin-issuer"
+                  value={issuerUrl}
+                  onChange={(e) => setIssuerUrl(e.target.value)}
+                  placeholder="https://login.microsoftonline.com/<tenant>/v2.0"
+                />
+                <Input
+                  aria-label="Client ID"
+                  value={clientId}
+                  onChange={(e) => setClientId(e.target.value)}
+                  placeholder="Client ID"
+                />
+                <p className="text-xs text-muted-foreground">
+                  留空则沿用本凭据或其他企业 SSO 凭据的配置。
+                </p>
+              </div>
+            )}
+
+            {method === 'idc' && !editIdc && (
               <div className="rounded-lg border p-3 text-sm space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="font-medium">
@@ -336,46 +413,25 @@ export function ReloginDialog({
                   {startUrl || BUILDER_ID_START_URL} · {region}
                 </div>
               </div>
-            ) : (
-              <>
-                <div className="grid gap-2">
-                  <button
-                    type="button"
-                    className={`rounded-lg border p-3 text-left ${method === 'idc' ? 'border-primary bg-accent/50' : ''}`}
-                    onClick={() => setMethod('idc')}
-                  >
-                    <div className="font-medium">IdC 设备授权</div>
-                    <div className="text-sm text-muted-foreground">企业 IAM Identity Center / Builder ID</div>
-                  </button>
-                  <button
-                    type="button"
-                    className={`rounded-lg border p-3 text-left ${method === 'social' ? 'border-primary bg-accent/50' : ''}`}
-                    onClick={() => setMethod('social')}
-                  >
-                    <div className="font-medium">Social / 企业 SSO</div>
-                    <div className="text-sm text-muted-foreground">Portal PKCE 登录（Google / GitHub / Azure AD）</div>
-                  </button>
-                </div>
+            )}
 
-                {method === 'idc' && (
-                  <div className="space-y-2">
-                    <label className="text-sm font-medium" htmlFor="relogin-start-url">SSO Start URL</label>
-                    <Input
-                      id="relogin-start-url"
-                      value={startUrl}
-                      onChange={(e) => setStartUrl(e.target.value)}
-                      placeholder={`留空使用 Builder ID（${BUILDER_ID_START_URL}）`}
-                    />
-                    <label className="text-sm font-medium" htmlFor="relogin-region">SSO 区域</label>
-                    <Input
-                      id="relogin-region"
-                      value={region}
-                      onChange={(e) => setRegion(e.target.value)}
-                      placeholder="ap-southeast-1"
-                    />
-                  </div>
-                )}
-              </>
+            {method === 'idc' && editIdc && (
+              <div className="space-y-2">
+                <label className="text-sm font-medium" htmlFor="relogin-start-url">SSO Start URL</label>
+                <Input
+                  id="relogin-start-url"
+                  value={startUrl}
+                  onChange={(e) => setStartUrl(e.target.value)}
+                  placeholder={`留空使用 Builder ID（${BUILDER_ID_START_URL}）`}
+                />
+                <label className="text-sm font-medium" htmlFor="relogin-region">SSO 区域</label>
+                <Input
+                  id="relogin-region"
+                  value={region}
+                  onChange={(e) => setRegion(e.target.value)}
+                  placeholder="ap-southeast-1"
+                />
+              </div>
             )}
 
             {method === 'idc' && (
@@ -401,7 +457,7 @@ export function ReloginDialog({
               </Button>
               <Button
                 disabled={isStarting}
-                onClick={() => (method === 'social' ? handleStartSocial() : handleStartIdc())}
+                onClick={() => (method === 'idc' ? handleStartIdc() : handleStartSocial())}
               >
                 {isStarting ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
                 开始重新登录
@@ -460,7 +516,7 @@ export function ReloginDialog({
               </div>
             )}
 
-            {method === 'social' && socialSession && (
+            {method !== 'idc' && socialSession && (
               <div className="space-y-2">
                 <a
                   href={socialSession.portalUrl}
@@ -468,9 +524,10 @@ export function ReloginDialog({
                   rel="noreferrer"
                   className="inline-flex items-center text-sm text-primary hover:underline"
                 >
-                  重新打开登录页 <ExternalLink className="h-3 w-3 ml-1" />
+                  {method === 'direct' ? '重新打开企业 SSO 登录页' : '重新打开登录页'}
+                  <ExternalLink className="h-3 w-3 ml-1" />
                 </a>
-                {nextUrl && (
+                {nextUrl && method !== 'direct' && (
                   <a
                     href={nextUrl}
                     target="_blank"
@@ -488,7 +545,11 @@ export function ReloginDialog({
                     <Input
                       value={callbackUrl}
                       onChange={(e) => setCallbackUrl(e.target.value)}
-                      placeholder="http://127.0.0.1:xxxx/oauth/callback?code=..."
+                      placeholder={
+                        method === 'direct'
+                          ? 'http://localhost:3128/oauth/callback?code=...'
+                          : 'http://127.0.0.1:xxxx/oauth/callback?code=...'
+                      }
                     />
                     <Button
                       size="sm"

@@ -1,6 +1,6 @@
 //! Kiro IDE 端点
 //!
-//! 对应 Kiro IDE 1.2.56 客户端当前使用的 Kiro Runtime 端点：
+//! 对应 Kiro IDE 1.5.49 客户端当前使用的 Kiro Runtime 端点：
 //! - API: `https://runtime.{api_region}.kiro.dev` + `x-amz-target: KiroRuntimeService.GenerateAssistantResponse`
 //! - MCP: `https://runtime.{api_region}.kiro.dev` + `x-amz-target: KiroRuntimeService.InvokeMCP`
 //!
@@ -10,6 +10,7 @@
 use reqwest::RequestBuilder;
 use uuid::Uuid;
 
+use crate::kiro::model::requests::kiro::IDE_AGENT_MODE;
 use crate::kiro::user_agent;
 
 use super::{KiroEndpoint, RequestContext};
@@ -41,15 +42,12 @@ impl IdeEndpoint {
         user_agent::runtime_streaming_user_agent(ctx.machine_id)
     }
 
-    /// 官方 Kiro 1.2.56 使用 `TokenType` 头：
-    /// - SSO 登录: SSO_OIDC
+    /// 官方 Kiro 1.5.49 使用 `TokenType` 头：
+    /// - social / IdC 登录: SSO_OIDC
+    /// - 企业 SSO (external_idp): EXTERNAL_IDP
     /// - API Key: API_KEY
     fn token_type(&self, ctx: &RequestContext<'_>) -> &'static str {
-        if ctx.credentials.is_api_key_credential() {
-            "API_KEY"
-        } else {
-            "SSO_OIDC"
-        }
+        ctx.credentials.explicit_token_type().unwrap_or("SSO_OIDC")
     }
 }
 
@@ -89,14 +87,16 @@ impl KiroEndpoint for IdeEndpoint {
             "KiroRuntimeService.GenerateAssistantResponse",
         )
         .header("x-amzn-codewhisperer-optout", "true")
+        .header("TokenType", self.token_type(ctx))
         .header("x-amzn-kiro-client-attribution", "kiro-ide")
+        .header("x-amzn-kiro-mode-identifier", IDE_AGENT_MODE)
+        .header("x-amzn-kiro-fallback", "0;max=0")
         .header("x-amz-user-agent", self.x_amz_user_agent(ctx))
         .header("user-agent", self.user_agent(ctx))
         .header("host", self.host(ctx))
         .header("amz-sdk-invocation-id", Uuid::new_v4().to_string())
         .header("amz-sdk-request", "attempt=1; max=3")
-        .header("x-kiro-attempt", "1;max=3")
-        .header("TokenType", self.token_type(ctx))
+        .header("x-amzn-kiro-attempt", "1;max=3")
         .header("Authorization", format!("Bearer {}", ctx.token))
     }
 
@@ -180,7 +180,7 @@ mod tests {
         assert_eq!(
             header("x-amz-user-agent"),
             Some(format!(
-                "aws-sdk-js/1.0.0 KiroIDE-{}-machine123-KAS/{}",
+                "aws-sdk-js/1.0.0 KiroIDE-{}-machine123-KAS/{} acp-client/kiro-ide",
                 KIRO_VERSION, KAS_VERSION
             ))
         );
@@ -190,7 +190,8 @@ mod tests {
                 .contains("api/kiroruntime#1.0.0 m/N KiroIDE-")
         );
         assert!(header("x-amzn-kiro-profile-arn").is_none());
-        assert!(header("x-kiro-attempt").is_none());
+        assert!(header("x-amzn-kiro-attempt").is_none());
+        assert!(header("x-amzn-kiro-mode-identifier").is_none());
 
         let body = endpoint.transform_mcp_body(
             r#"{"id":"web_search_x","jsonrpc":"2.0","method":"tools/call","params":{"name":"web_search","arguments":{"query":"q"}}}"#,
@@ -202,6 +203,62 @@ mod tests {
             "arn:aws:codewhisperer:us-east-1:123:profile/ABC"
         );
         assert_eq!(json["params"]["arguments"]["query"], "q");
+    }
+
+    fn api_headers(credentials: &KiroCredentials) -> reqwest::header::HeaderMap {
+        let config = Config::default();
+        let ctx = RequestContext {
+            credentials,
+            token: "tok",
+            machine_id: "machine123",
+            config: &config,
+        };
+        let endpoint = IdeEndpoint::new();
+        endpoint
+            .decorate_api(reqwest::Client::new().post(endpoint.api_url(&ctx)), &ctx)
+            .build()
+            .unwrap()
+            .headers()
+            .clone()
+    }
+
+    /// 对齐官方 1.5.49 抓包：GenerateAssistantResponse 请求头
+    #[test]
+    fn test_api_headers_match_1_5_49_capture() {
+        let headers = api_headers(&KiroCredentials::default());
+        let header = |name: &str| headers.get(name).map(|v| v.to_str().unwrap().to_string());
+
+        assert_eq!(
+            header("x-amz-target").as_deref(),
+            Some("KiroRuntimeService.GenerateAssistantResponse")
+        );
+        assert_eq!(header("TokenType").as_deref(), Some("SSO_OIDC"));
+        assert_eq!(header("x-amzn-kiro-mode-identifier").as_deref(), Some("default-v2"));
+        assert_eq!(header("x-amzn-kiro-fallback").as_deref(), Some("0;max=0"));
+        assert_eq!(header("x-amzn-kiro-attempt").as_deref(), Some("1;max=3"));
+        assert!(header("x-kiro-attempt").is_none());
+        assert!(
+            header("user-agent")
+                .unwrap()
+                .ends_with("acp-client/kiro-ide")
+        );
+    }
+
+    #[test]
+    fn test_token_type_follows_credential_kind() {
+        let external_idp = KiroCredentials {
+            auth_method: Some("external_idp".to_string()),
+            ..Default::default()
+        };
+        let headers = api_headers(&external_idp);
+        assert_eq!(headers.get("TokenType").unwrap(), "EXTERNAL_IDP");
+
+        let api_key = KiroCredentials {
+            kiro_api_key: Some("ksk_test".to_string()),
+            ..Default::default()
+        };
+        let headers = api_headers(&api_key);
+        assert_eq!(headers.get("TokenType").unwrap(), "API_KEY");
     }
 
     #[test]

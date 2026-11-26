@@ -106,6 +106,11 @@ impl LoginService {
         relogin_target_id: Option<u64>,
     ) -> Result<StartSocialLoginResponse, AdminServiceError> {
         let proxy = self.resolve_proxy(req.proxy_url.as_deref());
+        let direct_descriptor = if req.direct_external_idp {
+            Some(self.resolve_direct_external_idp(&req, relogin_target_id)?)
+        } else {
+            None
+        };
         let auth_endpoint = req
             .auth_endpoint
             .unwrap_or_else(|| social::KIRO_AUTH_ENDPOINT.to_string());
@@ -118,7 +123,33 @@ impl LoginService {
             .map_err(|e| AdminServiceError::InternalError(e.to_string()))?;
 
         let redirect_uri = format!("http://127.0.0.1:{}", port);
-        let portal_url = social::build_portal_url(&state, &code_challenge, &redirect_uri);
+        let mut portal_url = social::build_portal_url(&state, &code_challenge, &redirect_uri);
+
+        // 直连：直接生成 IdP 授权链接，会话从“已收到第一段”开始
+        let external_idp = match direct_descriptor {
+            Some(descriptor) => {
+                let authorization = social::build_external_idp_authorization(
+                    &descriptor,
+                    &redirect_uri,
+                    self.token_manager.config(),
+                    proxy.as_ref(),
+                )
+                .await
+                .map_err(|e| AdminServiceError::InternalError(e.to_string()))?;
+                portal_url = authorization.authorization_url.clone();
+                Some(ExternalIdpLoginState {
+                    state: authorization.state,
+                    code_verifier: authorization.code_verifier,
+                    token_endpoint: authorization.token_endpoint,
+                    issuer_url: authorization.issuer_url,
+                    client_id: authorization.client_id,
+                    scopes: authorization.scopes,
+                    redirect_uri: authorization.redirect_uri,
+                    authorization_url: authorization.authorization_url,
+                })
+            }
+            None => None,
+        };
         let expires_at = Utc::now() + Duration::minutes(10);
         let session_id = Uuid::new_v4().to_string();
 
@@ -141,7 +172,7 @@ impl LoginService {
             redirect_uri,
             expires_at,
             callback_rx: tokio::sync::Mutex::new(rx),
-            external_idp: None,
+            external_idp,
             cred_template,
             proxy,
             _server_handle: server_handle,
@@ -730,6 +761,71 @@ impl LoginService {
     }
 
     // ── 内部工具 ────────────────────────────────────────────────────────────
+
+    /// 组装企业 SSO 直连用的 IdP 描述符（等价于 Kiro 网页第一段回调）。
+    ///
+    /// IdP 配置优先级：请求显式填写 > 目标凭据 > 已有企业 SSO 凭据；
+    /// login_hint 优先用请求邮箱，重新登录时回落到目标凭据的邮箱。
+    fn resolve_direct_external_idp(
+        &self,
+        req: &StartSocialLoginRequest,
+        relogin_target_id: Option<u64>,
+    ) -> Result<social::OAuthCallbackData, AdminServiceError> {
+        let non_empty = |v: &Option<String>| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        };
+
+        let (issuer_url, client_id, scopes) =
+            match (non_empty(&req.issuer_url), non_empty(&req.client_id)) {
+                (Some(issuer_url), Some(client_id)) => {
+                    (issuer_url, client_id, non_empty(&req.scopes).unwrap_or_default())
+                }
+                (None, None) => {
+                    let found = self
+                        .token_manager
+                        .find_external_idp_config(relogin_target_id)
+                        .ok_or_else(|| {
+                            AdminServiceError::InvalidCredential(
+                                "没有可沿用的企业 SSO 配置：请填写 Issuer URL 和 Client ID，或先通过 Kiro 网页登录添加一个企业 SSO 凭据"
+                                    .to_string(),
+                            )
+                        })?;
+                    (found.issuer_url, found.client_id, found.scopes)
+                }
+                _ => {
+                    return Err(AdminServiceError::InvalidCredential(
+                        "Issuer URL 和 Client ID 需要同时填写".to_string(),
+                    ));
+                }
+            };
+        let scopes = if scopes.is_empty() {
+            social::default_external_idp_scopes(&client_id)
+        } else {
+            scopes
+        };
+
+        let login_hint = non_empty(&req.email).or_else(|| {
+            let id = relogin_target_id?;
+            let snapshot = self.token_manager.snapshot();
+            let entry = snapshot.entries.into_iter().find(|e| e.id == id)?;
+            entry.email.filter(|e| !e.trim().is_empty())
+        });
+
+        Ok(social::OAuthCallbackData {
+            kind: social::OAuthCallbackKind::ExternalIdpDescriptor,
+            code: String::new(),
+            login_option: "external_idp".to_string(),
+            path: "/signin/callback".to_string(),
+            state: String::new(),
+            issuer_url: Some(issuer_url),
+            client_id: Some(client_id),
+            scopes: Some(scopes),
+            login_hint,
+        })
+    }
 
     fn ensure_credential_exists(&self, target_id: u64) -> Result<(), AdminServiceError> {
         let snapshot = self.token_manager.snapshot();

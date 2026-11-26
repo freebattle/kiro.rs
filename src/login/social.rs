@@ -30,6 +30,15 @@ pub const KIRO_AUTH_ENDPOINT: &str = "https://prod.us-east-1.auth.desktop.kiro.d
 /// Hosted Kiro SSO 企业 IdP 第二段固定回调地址（与 Kiro-Go / Kiro IDE 行为对齐）。
 const EXTERNAL_IDP_REDIRECT_URI: &str = "http://localhost:3128/oauth/callback";
 
+/// 企业 SSO 直连时未提供 scopes 的默认值：Kiro 要求 IdP 应用暴露的两个 API scope + offline_access
+/// （与 Kiro 网页第一段回调下发的 scopes 一致）。
+pub fn default_external_idp_scopes(client_id: &str) -> String {
+    format!(
+        "api://{id}/codewhisperer:conversations api://{id}/codewhisperer:completions offline_access",
+        id = client_id
+    )
+}
+
 /// 与 IDE 一致的本地回调端口候选列表
 const CALLBACK_PORTS: &[u16] = &[
     3128, 4649, 6588, 8008, 9091, 49153, 50153, 51153, 52153, 53153,

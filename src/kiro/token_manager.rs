@@ -503,12 +503,12 @@ pub(crate) async fn get_usage_limits(
         .header("user-agent", &user_agent)
         .header("host", &host)
         .header("amz-sdk-invocation-id", uuid::Uuid::new_v4().to_string())
-        .header("amz-sdk-request", "attempt=1; max=1")
+        .header("amz-sdk-request", "attempt=1; max=3")
         .header("Authorization", format!("Bearer {}", token))
         .header("Connection", "close");
 
-    if credentials.is_api_key_credential() {
-        request = request.header("tokentype", "API_KEY");
+    if let Some(token_type) = credentials.explicit_token_type() {
+        request = request.header("tokentype", token_type);
     }
 
     let response = request.send().await?;
@@ -576,8 +576,8 @@ pub(crate) async fn list_available_models(
         .header("Connection", "close")
         .json(&body);
 
-    if credentials.is_api_key_credential() {
-        request = request.header("tokentype", "API_KEY");
+    if let Some(token_type) = credentials.explicit_token_type() {
+        request = request.header("tokentype", token_type);
     }
 
     let response = request.send().await?;
@@ -637,13 +637,13 @@ async fn list_available_profiles_once(
         .header("user-agent", &user_agent)
         .header("host", &host)
         .header("amz-sdk-invocation-id", uuid::Uuid::new_v4().to_string())
-        .header("amz-sdk-request", "attempt=1; max=1")
+        .header("amz-sdk-request", "attempt=1; max=3")
         .header("Authorization", format!("Bearer {}", token))
         .header("Connection", "close")
-        .json(&serde_json::json!({ "maxResults": 10 }));
+        .json(&serde_json::json!({}));
 
-    if credentials.is_api_key_credential() {
-        request = request.header("tokentype", "API_KEY");
+    if let Some(token_type) = credentials.explicit_token_type() {
+        request = request.header("tokentype", token_type);
     }
 
     let response = request.send().await.map_err(|e| (true, e.into()))?;
@@ -889,6 +889,14 @@ pub struct CredentialEntrySnapshot {
     pub last_error: Option<String>,
     /// 最近一次错误时间
     pub last_error_at: Option<String>,
+}
+
+/// 企业 SSO（external_idp）登录用的 IdP 配置
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalIdpConfig {
+    pub issuer_url: String,
+    pub client_id: String,
+    pub scopes: String,
 }
 
 /// 凭据管理器状态快照
@@ -2252,7 +2260,39 @@ impl MultiTokenManager {
         Ok(())
     }
 
+    /// 企业 SSO 直连登录所需的 IdP 配置：优先取 `prefer_id` 凭据，
+    /// 否则取 ID 最大（最近添加）的企业 SSO 凭据。
+    pub fn find_external_idp_config(&self, prefer_id: Option<u64>) -> Option<ExternalIdpConfig> {
+        let entries = self.entries.lock();
+        let config_of = |c: &KiroCredentials| {
+            if !c.is_external_idp_credential() {
+                return None;
+            }
+            let issuer_url = c.issuer_url.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+            let client_id = c.client_id.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+            Some(ExternalIdpConfig {
+                issuer_url: issuer_url.to_string(),
+                client_id: client_id.to_string(),
+                scopes: c.scopes.as_deref().unwrap_or("").trim().to_string(),
+            })
+        };
+        if let Some(found) = prefer_id
+            .and_then(|id| entries.iter().find(|e| e.id == id))
+            .and_then(|e| config_of(&e.credentials))
+        {
+            return Some(found);
+        }
+        entries
+            .iter()
+            .filter_map(|e| config_of(&e.credentials).map(|c| (e.id, c)))
+            .max_by_key(|(id, _)| *id)
+            .map(|(_, c)| c)
+    }
+
     /// 更新 external_idp 重新登录拿到的 token 和刷新元数据。
+    ///
+    /// 原凭据若来自其他登录方式（如企业 IdC 迁移到 Entra）或换了 IdP，
+    /// 旧的 profileArn / startUrl / authRegion 属于原账号体系，一并清掉，profileArn 在下次请求时重新解析。
     pub fn update_external_idp_relogin(
         &self,
         id: u64,
@@ -2305,6 +2345,14 @@ impl MultiTokenManager {
             }
 
             let entry = &mut entries[idx];
+            let same_idp = entry.credentials.is_external_idp_credential()
+                && entry.credentials.issuer_url.as_deref() == Some(issuer_url.as_str());
+            if !same_idp {
+                entry.credentials.profile_arn = None;
+                entry.credentials.start_url = None;
+                entry.credentials.auth_region = None;
+                entry.credentials.subscription_title = None;
+            }
             entry.credentials.refresh_token = Some(new_refresh_token);
             entry.credentials.access_token = new_access_token;
             entry.credentials.expires_at = new_expires_at;
@@ -3519,6 +3567,117 @@ mod tests {
         assert_eq!(c.start_url.as_deref(), Some("https://example.awsapps.com/start"));
         assert_eq!(c.auth_region.as_deref(), Some("ap-southeast-1"));
         assert_eq!(c.provider.as_deref(), Some("Enterprise"));
+    }
+
+    const ENTRA_ISSUER: &str = "https://login.microsoftonline.com/tenant/v2.0";
+    const ENTRA_TOKEN: &str = "https://login.microsoftonline.com/tenant/oauth2/v2.0/token";
+
+    fn external_idp_cred(name: &str, client_id: &str) -> KiroCredentials {
+        let mut cred = ready_cred(name, 0);
+        cred.auth_method = Some("external_idp".to_string());
+        cred.client_id = Some(client_id.to_string());
+        cred.token_endpoint = Some(ENTRA_TOKEN.to_string());
+        cred.issuer_url = Some(ENTRA_ISSUER.to_string());
+        cred.scopes = Some("api://x/codewhisperer:conversations offline_access".to_string());
+        cred
+    }
+
+    fn relogin_to_entra(manager: &MultiTokenManager, id: u64) {
+        manager.set_disabled(id, true).unwrap();
+        manager
+            .update_external_idp_relogin(
+                id,
+                "entra-refresh".repeat(20),
+                Some("entra-access".to_string()),
+                None,
+                "entra-client".to_string(),
+                ENTRA_TOKEN.to_string(),
+                ENTRA_ISSUER.to_string(),
+                "api://entra-client/codewhisperer:conversations offline_access".to_string(),
+            )
+            .unwrap();
+    }
+
+    /// 企业 IdC 凭据重新登录成 Entra：旧账号体系的 profileArn / startUrl / authRegion 不能沿用
+    #[test]
+    fn test_external_idp_relogin_migrates_idc_credential() {
+        let mut cred = ready_cred("a", 0);
+        cred.auth_method = Some("idc".to_string());
+        cred.provider = Some("Enterprise".to_string());
+        cred.client_secret = Some("idc-secret".to_string());
+        cred.start_url = Some("https://example.awsapps.com/start".to_string());
+        cred.auth_region = Some("ap-southeast-1".to_string());
+        cred.profile_arn = Some("arn:aws:codewhisperer:us-east-1:111:profile/OLD".to_string());
+        cred.subscription_title = Some("KIRO PRO+".to_string());
+        cred.email = Some("user@example.com".to_string());
+        cred.machine_id = Some("a".repeat(64));
+        let manager =
+            MultiTokenManager::new(Config::default(), vec![cred], None, None, false).unwrap();
+
+        relogin_to_entra(&manager, 1);
+
+        let entries = manager.entries.lock();
+        let c = &entries[0].credentials;
+        assert_eq!(c.auth_method.as_deref(), Some("external_idp"));
+        assert_eq!(c.provider.as_deref(), Some("AzureAD"));
+        assert!(c.client_secret.is_none());
+        assert!(c.profile_arn.is_none());
+        assert!(c.start_url.is_none());
+        assert!(c.auth_region.is_none());
+        assert!(c.subscription_title.is_none());
+        assert_eq!(c.email.as_deref(), Some("user@example.com"));
+        assert_eq!(c.machine_id.as_deref(), Some("a".repeat(64).as_str()));
+    }
+
+    /// 同一 IdP 重新登录保留已解析的 profileArn
+    #[test]
+    fn test_external_idp_relogin_same_idp_keeps_profile_arn() {
+        let mut cred = external_idp_cred("a", "entra-client");
+        cred.profile_arn = Some("arn:aws:codewhisperer:us-east-1:222:profile/KEEP".to_string());
+        let manager =
+            MultiTokenManager::new(Config::default(), vec![cred], None, None, false).unwrap();
+
+        relogin_to_entra(&manager, 1);
+
+        let entries = manager.entries.lock();
+        assert_eq!(
+            entries[0].credentials.profile_arn.as_deref(),
+            Some("arn:aws:codewhisperer:us-east-1:222:profile/KEEP")
+        );
+    }
+
+    #[test]
+    fn test_find_external_idp_config_prefers_target_then_latest() {
+        let mut idc = ready_cred("idc", 0);
+        idc.auth_method = Some("idc".to_string());
+        let manager = MultiTokenManager::new(
+            Config::default(),
+            vec![
+                external_idp_cred("a", "client-a"),
+                idc,
+                external_idp_cred("c", "client-c"),
+            ],
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+
+        let client = |prefer| manager.find_external_idp_config(prefer).map(|c| c.client_id);
+        assert_eq!(client(Some(1)).as_deref(), Some("client-a"));
+        // 目标不是企业 SSO 凭据时回落到最近添加的那个
+        assert_eq!(client(Some(2)).as_deref(), Some("client-c"));
+        assert_eq!(client(None).as_deref(), Some("client-c"));
+
+        let none = MultiTokenManager::new(
+            Config::default(),
+            vec![ready_cred("x", 0)],
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert!(none.find_external_idp_config(None).is_none());
     }
 
     #[tokio::test]
