@@ -299,11 +299,15 @@ impl LoginService {
             s.external_idp.is_some() && callback.path == "/oauth/callback"
         };
 
-        if is_external_idp_final {
+        let result = if is_external_idp_final {
             self.finish_external_idp_login(session_id, callback).await
         } else {
             self.finish_social_code_login(session_id, callback).await
+        };
+        if let Err(e) = &result {
+            tracing::warn!("Social / 企业 SSO 登录完成失败: {}", e);
         }
+        result
     }
 
     async fn handle_external_idp_descriptor(
@@ -468,8 +472,8 @@ impl LoginService {
             ));
         }
 
-        let (session, external_idp) = {
-            let mut sessions = self.social_sessions.lock();
+        let (proxy, external_idp) = {
+            let sessions = self.social_sessions.lock();
             let s = sessions
                 .get(session_id)
                 .ok_or(AdminServiceError::NotFound { id: 0 })?;
@@ -486,12 +490,10 @@ impl LoginService {
                     "External IdP state 不匹配，请重新发起登录".to_string(),
                 ));
             }
-            let session = sessions
-                .remove(session_id)
-                .ok_or(AdminServiceError::NotFound { id: 0 })?;
-            (session, external_idp)
+            (s.proxy.clone(), external_idp)
         };
 
+        // 换 token 失败时保留会话：授权链接和 PKCE 仍有效，可重新打开链接拿新 code 再提交
         let config = self.token_manager.config();
         let token = social::exchange_external_idp_code(
             &external_idp.token_endpoint,
@@ -501,10 +503,21 @@ impl LoginService {
             &external_idp.redirect_uri,
             &external_idp.scopes,
             config,
-            session.proxy.as_ref(),
+            proxy.as_ref(),
         )
         .await
-        .map_err(|e| AdminServiceError::InternalError(e.to_string()))?;
+        .map_err(|e| {
+            AdminServiceError::InternalError(format!(
+                "{}（可重新打开登录链接，用新的回调 URL 再次提交）",
+                e
+            ))
+        })?;
+
+        let session = self
+            .social_sessions
+            .lock()
+            .remove(session_id)
+            .ok_or(AdminServiceError::NotFound { id: 0 })?;
 
         if let Some(target_id) = session.relogin_target_id {
             self.do_external_idp_relogin_update(target_id, token, external_idp)
